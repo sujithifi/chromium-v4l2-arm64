@@ -1,0 +1,97 @@
+name: build
+
+# Builds Chromium for linux/arm64 with the V4L2 (stateless) hardware video
+# decoder enabled. A full build takes ~10-15 h on a 4-core hosted runner, so it
+# is split into chained stages (each < 6 h) that hand the source+build tree to
+# the next stage as an artifact. The stage that finishes publishes a release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Chromium version tag (empty = latest Linux stable)"
+        required: false
+        default: ""
+      force:
+        description: "Rebuild even if a release for this version exists"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 3 * * 1" # weekly, Monday 03:17 UTC
+
+permissions:
+  contents: write
+
+concurrency:
+  group: chromium-build
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      skip: ${{ steps.v.outputs.skip }}
+    steps:
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          ver="${IN_VERSION:-}"
+          if [ -z "$ver" ]; then
+            ver=$(curl -fsSL 'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1' \
+                  | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["version"])')
+          fi
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $ver"; exit 1; }
+          skip=false
+          if gh release view "v$ver" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+            skip=true
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip"   >> "$GITHUB_OUTPUT"
+          echo "Chromium $ver (skip=$skip)" >> "$GITHUB_STEP_SUMMARY"
+
+  stage1:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 1, version: "${{ needs.resolve.outputs.version }}" }
+
+  stage2:
+    needs: [resolve, stage1]
+    if: needs.stage1.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 2, version: "${{ needs.resolve.outputs.version }}" }
+
+  stage3:
+    needs: [resolve, stage2]
+    if: needs.stage2.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 3, version: "${{ needs.resolve.outputs.version }}" }
+
+  stage4:
+    needs: [resolve, stage3]
+    if: needs.stage3.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 4, version: "${{ needs.resolve.outputs.version }}" }
+
+  stage5:
+    needs: [resolve, stage4]
+    if: needs.stage4.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 5, version: "${{ needs.resolve.outputs.version }}" }
+
+  stage6:
+    needs: [resolve, stage5]
+    if: needs.stage5.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 6, version: "${{ needs.resolve.outputs.version }}" }
+
+  stage7:
+    needs: [resolve, stage6]
+    if: needs.stage6.outputs.done == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { stage: 7, version: "${{ needs.resolve.outputs.version }}" }

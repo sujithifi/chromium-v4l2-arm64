@@ -1,0 +1,23 @@
+#!/bin/sh
+# Launcher for the V4L2 hardware-decode Chromium build.
+# Extra flags: ~/.config/chromium-v4l2-flags.conf (one per line) or $CHROMIUM_V4L2_FLAGS.
+dir=/opt/chromium-v4l2
+profile="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-v4l2"
+extra=""
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-v4l2-flags.conf"
+[ -f "$conf" ] && extra=$(grep -v '^\s*#' "$conf" | tr '\n' ' ')
+
+# Point Chromium at a Widevine CDM installed by install-widevine.sh.
+if [ -f /var/lib/widevine/WidevineCdm/manifest.json ]; then
+  mkdir -p "$profile/WidevineCdm"
+  hint="$profile/WidevineCdm/latest-component-updated-widevine-cdm"
+  [ -f "$hint" ] || printf '{"Path":"/var/lib/widevine/WidevineCdm"}' > "$hint"
+fi
+
+# shellcheck disable=SC2086
+exec "$dir/chrome" \
+  --user-data-dir="$profile" \
+  --ozone-platform-hint=auto \
+  --ignore-gpu-blocklist \
+  --enable-features=AcceleratedVideoDecoder,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL \
+  $extra $CHROMIUM_V4L2_FLAGS "$@"

@@ -1,0 +1,193 @@
+name: stage
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        type: number
+        required: true
+      version:
+        type: string
+        required: true
+    outputs:
+      done:
+        description: "'true' when the build finished and was released"
+        value: ${{ jobs.build.outputs.done }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+    env:
+      STAGE: ${{ inputs.stage }}
+      VER: ${{ inputs.version }}
+      DEPOT_TOOLS_UPDATE: "0"
+      DEPOT_TOOLS_METRICS: "0"
+      # Seconds of the 6 h job limit to spend building; the rest is reserved
+      # for setup and for packing + uploading the build tree.
+      JOB_SECONDS: "21300"
+      SAVE_RESERVE: "3300"
+    steps:
+      - name: Record start time
+        run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/share/swift /usr/local/share/boost /usr/lib/jvm \
+            /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
+            /opt/microsoft /opt/google /opt/az /usr/share/miniconda || true
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          df -h / /mnt
+
+      - name: Set up work and spool directories
+        run: |
+          # /work must be the same path in every stage (ninja/gn state). Put it
+          # on the filesystem with the most room; tarballs go to the other one.
+          root_free=$(df --output=avail -B1G / | tail -1 | tr -d ' ')
+          mnt_free=$(df --output=avail -B1G /mnt | tail -1 | tr -d ' ')
+          if [ "$(stat -c %d /mnt)" != "$(stat -c %d /)" ] && [ "$mnt_free" -gt "$root_free" ]; then
+            workdisk=/mnt/cr; spool=$HOME/spool
+          else
+            workdisk=$HOME/cr; spool=/mnt/spool
+          fi
+          sudo mkdir -p "$workdisk" "$spool"
+          sudo chown -R "$USER" "$workdisk" "$spool"
+          sudo ln -sfn "$workdisk" /work
+          echo "SPOOL=$spool" >> "$GITHUB_ENV"
+          echo "/work/depot_tools" >> "$GITHUB_PATH"
+          echo "work=$workdisk (root ${root_free}G free, /mnt ${mnt_free}G free), spool=$spool"
+
+      # ---------------------------------------------------------------- stage 1
+      - name: Fetch Chromium ${{ inputs.version }}
+        if: inputs.stage == 1
+        run: |
+          set -euxo pipefail
+          cd /work
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          cat > .gclient <<'EOF'
+          solutions = [{
+            "name": "src",
+            "url": "https://chromium.googlesource.com/chromium/src.git",
+            "managed": False,
+            "custom_deps": {},
+            "custom_vars": {
+              "checkout_nacl": False,
+              "checkout_pgo_profiles": False,
+            },
+          }]
+          target_os = ["linux"]
+          target_cpu = ["arm64"]
+          EOF
+          gclient sync --nohooks --no-history --shallow -j 8 \
+            --revision "src@refs/tags/$VER"
+          python3 "$GITHUB_WORKSPACE/repo/patches/apply.py" src
+          gclient runhooks
+          python3 src/build/linux/sysroot_scripts/install-sysroot.py --arch=arm64
+          mkdir -p src/out/Release
+          cp "$GITHUB_WORKSPACE/repo/args.gn" src/out/Release/args.gn
+          cd src && gn gen out/Release
+          df -h /work "$SPOOL"
+
+      # ------------------------------------------------------------- stage >= 2
+      - name: Previous stage number
+        id: prev
+        if: inputs.stage > 1
+        run: echo "n=$((STAGE - 1))" >> "$GITHUB_OUTPUT"
+
+      - name: Download build tree from stage ${{ steps.prev.outputs.n }}
+        if: inputs.stage > 1
+        uses: actions/download-artifact@v4
+        with:
+          name: state-${{ steps.prev.outputs.n }}
+          path: ${{ env.SPOOL }}/state
+
+      - name: Unpack build tree
+        if: inputs.stage > 1
+        run: |
+          set -euo pipefail
+          for f in "$SPOOL"/state/part-*; do cat "$f"; rm -f "$f"; done \
+            | zstd -d -T0 | tar --format=posix -xf - -C /work
+          df -h /work "$SPOOL"
+
+      # ------------------------------------------------------------- all stages
+      - name: Build
+        id: build
+        run: |
+          set -uo pipefail
+          cd /work/src
+          budget=$(( JOB_SECONDS - SAVE_RESERVE - ($(date +%s) - T0) ))
+          echo "build budget: ${budget}s"
+          if [ "$budget" -lt 900 ]; then echo "done=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          targets="chrome"
+          if [ "$STAGE" = 1 ]; then
+            # Build the patched / V4L2-specific code first so errors show up early.
+            early=""
+            for t in content/common media/gpu/sandbox media/gpu/v4l2; do
+              ninja -C out/Release -t query "$t" >/dev/null 2>&1 && early="$early $t"
+            done
+            targets="$early chrome"
+          fi
+          timeout -s INT -k 10m "${budget}s" autoninja -C out/Release $targets
+          rc=$?
+          case $rc in
+            0)           echo "done=true"  >> "$GITHUB_OUTPUT" ;;
+            124|130|137) echo "done=false" >> "$GITHUB_OUTPUT"; echo "time budget used up, continuing in next stage" ;;
+            *)           echo "build failed (rc=$rc)"; exit $rc ;;
+          esac
+
+      - name: Pack build tree for next stage
+        if: steps.build.outputs.done == 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p "$SPOOL/out"
+          cd /work
+          tar --format=posix --exclude=.git -cf - depot_tools src .gclient .gclient_entries \
+            | zstd -T0 -3 | split -b 2000m -d -a 3 - "$SPOOL/out/part-"
+          du -sh "$SPOOL/out"
+
+      - name: Upload build tree
+        if: steps.build.outputs.done == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-${{ inputs.stage }}
+          path: ${{ env.SPOOL }}/out
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+
+      - name: Package and release
+        if: steps.build.outputs.done == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          name="chromium-v4l2-$VER-linux-arm64"
+          pkg="$SPOOL/$name"
+          mkdir -p "$pkg/locales"
+          cd /work/src/out/Release
+          cp -a chrome chrome_crashpad_handler "$pkg/"
+          for f in *.so *.so.* *.pak *.dat *.bin vk_swiftshader_icd.json; do
+            [ -f "$f" ] && cp -a "$f" "$pkg/"
+          done
+          cp -a locales/*.pak "$pkg/locales/"
+          for d in MEIPreload PrivacySandboxAttestationsPreloaded; do
+            [ -d "$d" ] && cp -a "$d" "$pkg/"
+          done
+          strip=/work/src/third_party/llvm-build/Release+Asserts/bin/llvm-strip
+          (cd "$pkg" && for f in chrome chrome_crashpad_handler *.so *.so.*; do
+             [ -f "$f" ] && "$strip" --strip-unneeded "$f" || true; done)
+          cp -a "$GITHUB_WORKSPACE"/repo/laptop/. "$pkg/"
+          echo "$VER" > "$pkg/VERSION"
+          XZ_OPT="-T0 -6" tar -C "$SPOOL" -cJf "$SPOOL/$name.tar.xz" "$name"
+          ls -la "$SPOOL/$name.tar.xz"
+          gh release create "v$VER" "$SPOOL/$name.tar.xz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Chromium $VER (V4L2 hardware decode, linux arm64)" \
+            --notes "Chromium $VER cross-compiled for linux/arm64 with use_v4l2_codec=true (stateless V4L2 decoders, e.g. MediaTek MT8183), Widevine support enabled (CDM not included). Built in $STAGE stage(s) by run ${{ github.run_id }}. Install: unpack and run ./install.sh"
