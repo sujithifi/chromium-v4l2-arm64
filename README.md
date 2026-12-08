@@ -34,4 +34,6 @@ should be `V4L2VideoDecoder`. The MT8183 hardware decodes **H.264 only**, so for
 YouTube install an extension that forces H.264 (e.g. "enhanced-h264ify").
 Extra flags can go in `~/.config/chromium-v4l2-flags.conf`, e.g.
 `--enable-features=RenderableMM21` to try zero-copy display of the tiled frames.
-DRM (Widevine) content is always decoded in software on non-ChromeOS Linux.
+DRM (Widevine L3) content: the CDM only decrypts, and the clear H.264 stream
+goes to the normal decoder, so it should be hardware decoded too (check
+media-internals). Hardware-*protected* playback (L1, ChromeOS-only) is not available.
