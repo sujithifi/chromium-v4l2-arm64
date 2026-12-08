@@ -20,7 +20,7 @@ Ubuntu + KDE Wayland with the mainline `mtk-vcodec-dec` stateless driver and Pan
 ## Install on the laptop
 
 ```sh
-gh release download -R <owner>/chromium-v4l2-arm64 --pattern '*.tar.xz'
+gh release download -R sujithifi/chromium-v4l2-arm64 --pattern '*.tar.xz'
 tar xf chromium-v4l2-*-linux-arm64.tar.xz && cd chromium-v4l2-*-linux-arm64
 sudo ./install.sh
 sudo ./install-widevine.sh   # optional, for DRM sites (shows the license)
