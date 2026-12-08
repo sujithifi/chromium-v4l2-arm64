@@ -8,8 +8,9 @@ dest=/opt/chromium-v4l2
 rm -rf "$dest.new"
 mkdir -p "$dest.new"
 cp -a "$here"/. "$dest.new"/
-# Keep a locally installed Widevine CDM across upgrades.
-[ -e "$dest/WidevineCdm" ] && cp -a "$dest/WidevineCdm" "$dest.new/" || true
+# Same layout as Brave: a system-wide CDM in /var/lib/widevine (Asahi
+# widevine-installer) linked next to the browser binary.
+ln -sfn /var/lib/widevine/WidevineCdm "$dest.new/WidevineCdm"
 rm -rf "$dest.old"; [ -d "$dest" ] && mv "$dest" "$dest.old"
 mv "$dest.new" "$dest"; rm -rf "$dest.old"
 install -m 0755 "$dest/chromium-v4l2" /usr/local/bin/chromium-v4l2

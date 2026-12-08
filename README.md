@@ -13,9 +13,11 @@ Ubuntu + KDE Wayland with the mainline `mtk-vcodec-dec` stateless driver and Pan
 * `patches/apply.py`: on non-ChromeOS Linux, Chromium looks for decoders at
   `/dev/videoN` and `/dev/mediaN`, but its GPU sandbox only allows the ChromeOS
   names (`/dev/video-dec*`). The patch also allows `/dev/video0-15` and `/dev/media0-15`.
-* Widevine *support* is compiled in. The proprietary CDM is **not** included;
-  `install-widevine.sh` fetches it from Google onto your machine (via the Asahi
-  Linux widevine-installer).
+* Widevine *support* is compiled in. The proprietary CDM is **not** included.
+  Like the Brave setup on the laptop, `install.sh` links
+  `/opt/chromium-v4l2/WidevineCdm -> /var/lib/widevine/WidevineCdm` (installed by the
+  Asahi Linux widevine-installer), and the launcher writes a component hint file
+  pointing there. `install-widevine.sh` runs the Asahi installer if needed.
 
 ## Install on the laptop
 
@@ -23,7 +25,7 @@ Ubuntu + KDE Wayland with the mainline `mtk-vcodec-dec` stateless driver and Pan
 gh release download -R sujithifi/chromium-v4l2-arm64 --pattern '*.tar.xz'
 tar xf chromium-v4l2-*-linux-arm64.tar.xz && cd chromium-v4l2-*-linux-arm64
 sudo ./install.sh
-sudo ./install-widevine.sh   # optional, for DRM sites (shows the license)
+sudo ./install-widevine.sh   # only if /var/lib/widevine doesn't exist yet
 chromium-v4l2
 ```
 

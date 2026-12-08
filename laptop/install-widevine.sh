@@ -5,6 +5,10 @@
 # Run: sudo ./install-widevine.sh
 set -e
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+if [ -f /var/lib/widevine/WidevineCdm/manifest.json ]; then
+  echo "Widevine already installed in /var/lib/widevine (shared with Brave); nothing to do."
+  exit 0
+fi
 command -v unsquashfs >/dev/null || apt-get install -y squashfs-tools
 rev=eab8c668ad3f9db27a444ee1f94b82d8f3ab5336
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
